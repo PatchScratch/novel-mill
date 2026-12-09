@@ -209,17 +209,20 @@ class PostChat(unittest.TestCase):
 
 
 class EmptyLockFile(TempDirCase):
-    def test_zero_byte_lock_file_raises_from_build_system(self):
-        # SUSPECTED BUG: read_text() rejects empty files, so one empty lock/glossary.txt
-        # makes build_system() raise instead of skipping that file.
+    def test_zero_byte_lock_file_is_treated_as_absent(self):
         self.write("lock/prompt.txt", "P")
         self.write("lock/glossary.txt", b"")
-        with self.assertRaises(ValueError):
-            m.build_system(self.tmp / "lock")
+        self.assertEqual(m.build_system(self.tmp / "lock"), "## prompt.txt\nP")
 
-    def test_whitespace_only_lock_file_keeps_an_empty_header(self):
+    def test_whitespace_only_lock_file_is_treated_as_absent(self):
         self.write("lock/glossary.txt", " \n")
-        self.assertEqual(m.build_system(self.tmp / "lock"), "## glossary.txt\n")
+        self.assertEqual(m.build_system(self.tmp / "lock"), m.FALLBACK_SYSTEM)
+
+
+class OcrTags(unittest.TestCase):
+    def test_strip_ocr_tags(self):
+        self.assertEqual(m.strip_ocr_tags("[p001]\n本文\n  [P-12]　\n[p_3]\nx [p4] y\n[img_1]\n"),
+                         "\n本文\n\n\nx [p4] y\n[img_1]\n")
 
 
 class StubApp:
@@ -290,7 +293,7 @@ class RunQueue(TempDirCase):
         self.assertEqual(system, m.FALLBACK_SYSTEM)
         self.assertTrue(user.startswith(m.USER_PREFIX) and user.endswith(m.USER_SUFFIX))
         self.assertNotIn("[0017]", user)
-        self.assertIn("[p001]", user)   # OCR page tags are NOT stripped: they reach the model
+        self.assertNotIn("[p001]", user)   # OCR page tags are stripped before sending
         self.assertIn(JP, user)
 
     def test_max_tokens_estimate(self):
@@ -389,14 +392,19 @@ class RunQueue(TempDirCase):
         self.pc.assert_not_called()
         self.assertIn("Stopped.", self.app.logs)
 
-    def test_empty_lock_file_aborts_the_whole_queue_with_an_exception_SUSPECTED_BUG(self):
-        # build_system() runs before the per-file loop and outside any except: in the real app
-        # this raises inside the worker thread, so nothing is milled and no "Done" line is logged.
+    def test_empty_lock_file_does_not_stop_the_queue(self):
         self.write("lock/glossary.txt", b"")
-        with mock.patch.object(m, "post_chat") as pc, self.assertRaises(ValueError):
-            self.app.run([self.src()], self.out, lock_dir=self.tmp / "lock")
+        self.write("lock/prompt.txt", "P")
+        self.run_q([self.src()], ["ok"], lock_dir=self.tmp / "lock")
+        self.assertEqual(self.pc.call_args.args[3], "## prompt.txt\nP")
+        self.assertTrue(self.last_log().endswith("ok=1 skip=0 fail=0"))
+
+    def test_worker_exception_is_logged_not_raised(self):
+        with mock.patch.object(m, "build_system", side_effect=RuntimeError("disk gone")), \
+                mock.patch.object(m, "post_chat") as pc:
+            self.app.run([self.src()], self.out)
         pc.assert_not_called()
-        self.assertFalse(any("Done." in line for line in self.app.logs))
+        self.assertEqual(self.last_log(), "Queue aborted: RuntimeError: disk gone")
 
     def test_zero_pause_skips_nothing_but_still_calls_pause(self):
         self.run_q([self.src()], ["ok"], pause=0)

@@ -74,13 +74,26 @@ FALLBACK_SYSTEM = (
 
 
 def build_system(lock_dir: Path | None) -> str:
+    """Join lock/prompt.txt, glossary.txt, voices.txt. Empty or blank files count as absent."""
     parts = []
     if lock_dir is not None:
         for name in ("prompt.txt", "glossary.txt", "voices.txt"):
             p = lock_dir / name
-            if p.is_file():
-                parts.append(f"## {name}\n{read_text(p).strip()}")
+            if not p.is_file() or p.stat().st_size == 0:
+                continue
+            body = read_text(p).strip()
+            if body:
+                parts.append(f"## {name}\n{body}")
     return "\n\n".join(parts) if parts else FALLBACK_SYSTEM
+
+
+# Whole-line OCR page tags such as [p001] / [p-12] written by OCR → Combine.
+RE_OCR_TAG = re.compile(r"^[ \t\u3000]*\[p[-_]?\d{1,6}\][ \t\u3000]*$", re.I | re.M)
+
+
+def strip_ocr_tags(text: str) -> str:
+    """Drop [pNNN] page-tag lines so they never reach the model."""
+    return RE_OCR_TAG.sub("", text)
 
 
 def scene_files(in_dir: Path) -> list[Path]:
@@ -673,7 +686,7 @@ class MillApp(ttk.Frame):
                     self._ui(lambda v=i: self.progress.configure(value=v))
                     continue
                 try:
-                    jp = strip_page_numbers(read_text(src)).strip()
+                    jp = strip_page_numbers(strip_ocr_tags(read_text(src))).strip()
                 except Exception as e:
                     self._log(f"SKIP {src.name} (unreadable: {e})")
                     skip += 1
@@ -759,6 +772,11 @@ class MillApp(ttk.Frame):
             self._ui(lambda m=msg: self.status_var.set(m))
             self._log(msg)
             self._ui(self._refresh_scenes)
+        except Exception as e:
+            # Surface worker crashes instead of letting the thread die silently.
+            msg = f"Queue aborted: {type(e).__name__}: {e}"
+            self._log(msg)
+            self._ui(lambda m=msg: self.status_var.set(m))
         finally:
             self._ui(lambda: self._set_running(False))
 
