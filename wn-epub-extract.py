@@ -16,7 +16,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from xml.etree import ElementTree as ET
 
-from wn_series import ILLEGAL, IMAGE_EXT, app_version, safe_stem, strip_page_numbers
+from wn_series import ILLEGAL, IMAGE_EXT, app_version, safe_stem, strip_page_numbers, write_text
 
 __version__ = app_version()
 APP_TITLE = "EPUB"
@@ -626,14 +626,14 @@ class ExtractApp(ttk.Frame):
         for ch in chosen:
             body = strip_page_numbers(ch.body)
             dest = out / filename_for(ch, pad)
-            dest.write_text(body, encoding="utf-8")
+            write_text(dest, body)
             written += 1
             parts_for_raw.append(body.strip())
         raw_path = None
         if self.raw_var.get():
             raw_path = out.parent / "raw_full.txt"
             joined = ("\n\n⸻\n\n").join(parts_for_raw) + "\n"
-            raw_path.write_text(joined, encoding="utf-8")
+            write_text(raw_path, joined)
         msg = f"Wrote {written} files to:\n{out}"
         if raw_path:
             msg += f"\n{raw_path.name} ({raw_path.stat().st_size} bytes)"

@@ -10,7 +10,7 @@ from helpers import ROOT, TempDirCase, local_mod
 
 lm = local_mod()
 
-HEX = re.compile(r"^#[0-9a-f]{6}$")
+HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
 class Themes(unittest.TestCase):
@@ -27,9 +27,9 @@ class Themes(unittest.TestCase):
             "input", "border", "handle", "accent_hover", "danger"})
 
     def test_pinned_accent_values(self):
-        self.assertEqual(lm.THEMES["dark"]["accent"], "#1f6aa5")
-        self.assertEqual(lm.THEMES["light"]["accent"], "#3b8ed0")
-        self.assertEqual(lm.THEMES["dark"]["window"], "#2b2b2b")
+        # NovelNotifier Material 3 green (novel-design tokens), no longer the old blue #1f6aa5 / #3b8ed0
+        self.assertEqual(lm.THEMES["dark"]["accent"].lower(), "#9ccc78")
+        self.assertEqual(lm.THEMES["dark"]["window"].lower(), "#10140e")
 
     def test_resolve_theme(self):
         self.assertEqual(lm.resolve_theme("light"), "light")
@@ -98,7 +98,7 @@ class UiSettings(TempDirCase):
     def test_save_keeps_unicode_and_swallows_errors(self):
         lm.save_ui_settings({"book_folder": "作品"})
         self.assertIn("作品", lm.ui_settings_path().read_text(encoding="utf-8"))
-        with mock.patch.object(lm.Path, "write_text", side_effect=OSError):
+        with mock.patch.object(lm.textio, "write_json", side_effect=OSError):
             lm.save_ui_settings({"a": 1})
 
 

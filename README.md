@@ -19,6 +19,8 @@ Grab the Windows exe or the Linux AppImage from the [releases](https://github.co
 
 To run from source instead, unzip, then double-click `wn-local-mill.bat` (Windows) or run `python3 wn-local-mill.py` (Linux). Python 3 must be on the PATH.
 
+Running from source also needs the shared [translation-core](https://github.com/PatchScratch/translation-core) package (stdlib only, MIT). Novel Mill finds it in this order: already installed (`pip install -e path/to/translation-core` in the venv you run from, recommended), the folder in the `TRANSLATION_CORE_PATH` environment variable, or a `translation-core` checkout beside this folder. If none is found it shows a message saying so. The Windows exe and Linux AppImage bundle it.
+
 Book folders are not part of the install. Theme, language, the scene tick list, and the Mill connection settings (provider, API base, model, key, temp, pause, timeout, context) are saved under `%APPDATA%\NovelMill` (Windows) or `~/.config/novel_mill` (Linux).
 
 ## Tabs

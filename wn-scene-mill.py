@@ -24,10 +24,9 @@ import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
 
+from wn_core import llm, lock
 from wn_series import (
     app_version,
     config_dir,
@@ -35,6 +34,7 @@ from wn_series import (
     read_text,
     strip_page_numbers,
     stitch_en_texts,
+    write_json,
     write_text,
 )
 
@@ -44,47 +44,24 @@ DEFAULT_BASE = ""
 DEFAULT_API = "http://127.0.0.1:1234/v1"
 DEFAULT_MODEL = "google/gemma-4-12b-it"
 DEFAULT_KEY = "sk-xxx"
-# Preset id → API base and sample model. Custom leaves base alone.
+# Preset name → API base and sample model (shared with Translation-Assistant via translation_core;
+# Custom leaves the base alone). Built from llm.PRESETS so a new preset shows up here for free.
 PROVIDERS: dict[str, dict[str, str | None]] = {
-    "LM Studio": {"api": DEFAULT_API, "model": DEFAULT_MODEL},
-    "OpenAI": {"api": "https://api.openai.com/v1", "model": "gpt-4o-mini"},
-    "OpenRouter": {"api": "https://openrouter.ai/api/v1", "model": "openai/gpt-4o-mini"},
-    "xAI Grok": {"api": "https://api.x.ai/v1", "model": "grok-2-latest"},
-    "Custom": {"api": None, "model": None},
+    name: {"api": p.api, "model": p.model} for name, p in llm.PRESETS.items()
 }
-PROVIDER_NAMES = tuple(PROVIDERS.keys())
+PROVIDER_NAMES = llm.PRESET_NAMES
 SAMPLE_MODELS = {p["model"] for p in PROVIDERS.values() if p.get("model")}
-USER_PREFIX = (
-    "Output the English translation of the following Japanese. "
-    "No synopsis, no bullet points, no advice, no Japanese.\n\n<<<\n"
-)
-USER_SUFFIX = "\n>>>"
+USER_PREFIX = lock.USER_PREFIX
+USER_SUFFIX = lock.USER_SUFFIX
 SKIP_INPUT = {"raw_full.txt", "raw.txt", "raw_full.en.txt"}
 MIN_SCENE_CHARS = 80
 SKIP_NAME = re.compile(
     r"(?:_break|_front|p-caution|(?:^|_)\d*_p-\d+|\bp-\d+)",
     re.I,
 )
-FALLBACK_SYSTEM = (
-    "Japanese-to-English web novel translator. English only. "
-    "Keep 「」『』（）！？…〜ー. Convert only 。→. and 、→,. "
-    "「」 spoken. （） inner voice of the person who just acted, first person. "
-    "Onomatopoeia in romaji (Bassaa, Kyaa). No Slash/WHOOSH."
-)
-
-
-def build_system(lock_dir: Path | None) -> str:
-    """Join lock/prompt.txt, glossary.txt, voices.txt. Empty or blank files count as absent."""
-    parts = []
-    if lock_dir is not None:
-        for name in ("prompt.txt", "glossary.txt", "voices.txt"):
-            p = lock_dir / name
-            if not p.is_file() or p.stat().st_size == 0:
-                continue
-            body = read_text(p).strip()
-            if body:
-                parts.append(f"## {name}\n{body}")
-    return "\n\n".join(parts) if parts else FALLBACK_SYSTEM
+FALLBACK_SYSTEM = lock.FALLBACK_SYSTEM
+# Joins lock/prompt.txt, glossary.txt, voices.txt; empty or blank files count as absent.
+build_system = lock.build_system
 
 
 # Whole-line OCR page tags such as [p001] / [p-12] written by OCR → Combine.
@@ -125,23 +102,10 @@ def mill_settings_path() -> Path:
 
 def infer_provider(api: str, saved: str | None = None) -> str:
     """Resolve provider from saved id, else match a known API base, else Custom."""
-    if saved and saved in PROVIDERS:
-        return saved
-    base = (api or "").rstrip("/")
-    for name, preset in PROVIDERS.items():
-        preset_api = preset.get("api")
-        if preset_api and base == str(preset_api).rstrip("/"):
-            return name
-    return "Custom"
+    return llm.infer_preset(api, saved)
 
 
-def is_local_api(api: str) -> bool:
-    """True for loopback hosts (placeholder key is allowed)."""
-    try:
-        host = (urlparse(api).hostname or "").lower()
-    except Exception:
-        host = ""
-    return host in ("127.0.0.1", "localhost", "::1")
+is_local_api = llm.is_local_api    # loopback hosts (placeholder key is allowed)
 
 
 def load_mill_settings() -> dict:
@@ -178,44 +142,25 @@ def load_mill_settings() -> dict:
 def save_mill_settings(data: dict) -> None:
     path = mill_settings_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json(path, data)
     except Exception:
         pass
 
 
+def _opener(req, timeout):
+    return urlopen(req, timeout=timeout)    # looked up at call time, so tests can patch it
+
+
+def make_client(api_base, api_key, model, timeout) -> "llm.ChatClient":
+    return llm.ChatClient(api_base, api_key, model, timeout=timeout, opener=_opener)
+
+
 def post_chat(api_base, api_key, model, system, user, temperature, timeout, max_tokens=None) -> str:
-    """One OpenAI-style chat completion. Caller owns retry and pause."""
-    url = api_base.rstrip("/") + "/chat/completions"
-    body = {
-        "model": model,
-        "temperature": temperature,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-    }
-    if max_tokens and max_tokens > 0:
-        body["max_tokens"] = int(max_tokens)
-    req = Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        method="POST",
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
-    )
-    try:
-        with urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-    except HTTPError as e:
-        raise RuntimeError(f"HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:800]}") from e
-    except URLError as e:
-        raise RuntimeError(f"Cannot reach API at {url}. ({e})") from e
-    if "error" in payload:
-        raise RuntimeError(str(payload["error"]))
-    choices = payload.get("choices") or []
-    if not choices:
-        raise RuntimeError("Empty choices from API")
-    return ((choices[0].get("message") or {}).get("content")) or ""
+    """One OpenAI-style chat completion (translation_core.llm.ChatClient). Caller owns retry and
+    pause. Raises llm.ChatError (a RuntimeError) with the same messages as before."""
+    client = make_client(api_base, api_key, model, timeout)
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    return client.chat(messages, temperature=temperature, max_tokens=max_tokens)
 
 
 class MillApp(ttk.Frame):
@@ -453,8 +398,7 @@ class MillApp(ttk.Frame):
             data = {}
         data[in_dir] = sorted(self._picked)
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            write_json(path, data)
         except Exception:
             pass
 
@@ -569,12 +513,9 @@ class MillApp(ttk.Frame):
         self.status_var.set("Folders ready.")
 
     def _ping(self) -> None:
-        url = self.api_var.get().rstrip("/") + "/models"
         try:
-            req = Request(url, headers={"Authorization": f"Bearer {self.key_var.get() or DEFAULT_KEY}"})
-            with urlopen(req, timeout=8) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            ids = [m.get("id") for m in (data.get("data") or []) if m.get("id")]
+            client = make_client(self.api_var.get(), self.key_var.get() or DEFAULT_KEY, "", 8)
+            ids = client.list_models()
             self._log("Models: " + (", ".join(ids) or "(none)"))
             self.status_var.set("API ok.")
         except Exception as e:
@@ -702,7 +643,7 @@ class MillApp(ttk.Frame):
                     skip += 1
                     self._ui(lambda v=i: self.progress.configure(value=v))
                     continue
-                user = USER_PREFIX + jp + USER_SUFFIX
+                user = lock.wrap_user(jp)
                 # Japanese ≈ 1 token/char, ASCII ≈ 4 chars/token. Underestimating
                 # here makes max_tokens overshoot the loaded context.
                 wide = sum(1 for ch in user if ord(ch) >= 0x2E80)

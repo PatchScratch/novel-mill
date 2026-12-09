@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import sys
 import tkinter as tk
 import tkinter.font as tkfont
@@ -42,46 +41,30 @@ def read_version() -> str:
     return v or "0.0.0"
 
 
+# The sibling modules (wn_core.py, wn_series.py ...) sit beside this file, or in the bundle.
+if str(app_dir()) not in sys.path:
+    sys.path.insert(0, str(app_dir()))
+try:
+    from wn_core import paths, textio, tokens
+except ImportError as _e:      # translation_core not found: say how to fix it, even without a console
+    try:
+        import tkinter.messagebox as _mb
+        _r = tk.Tk()
+        _r.withdraw()
+        _mb.showerror("Novel Mill", str(_e))
+    except Exception:
+        pass
+    raise SystemExit(str(_e))
+
 __version__ = read_version()
 APP_TITLE = "Novel Mill"
 APP_USER_MODEL_ID = "NovelMill.Desktop"
 
-# Shared design language across PatchScratch projects. Base:
-# Translation-Aggregator translation_aggregator/gui/theme.py (itself the
-# novel-downloader CustomTkinter palette). Same token names, same hex values;
-# keep both files in sync. Novel-Mill-only extras: accent_hover, danger.
-THEMES = {
-    "dark": {
-        "window": "#2b2b2b",
-        "pane": "#2b2b2b",
-        "text": "#dce4ee",
-        "disabled": "#6e6e6e",
-        "accent": "#1f6aa5",
-        "accent_text": "#ffffff",
-        "button": "#3a3a3a",
-        "button_hover": "#484848",
-        "input": "#242424",
-        "border": "#555555",
-        "handle": "#4a4a4a",
-        "accent_hover": "#144870",
-        "danger": "#c23b3b",
-    },
-    "light": {
-        "window": "#fbfbfb",
-        "pane": "#ffffff",
-        "text": "#1a1a1a",
-        "disabled": "#a0a0a0",
-        "accent": "#3b8ed0",
-        "accent_text": "#ffffff",
-        "button": "#e0e0e0",
-        "button_hover": "#d0d0d0",
-        "input": "#ffffff",
-        "border": "#c0c0c0",
-        "handle": "#cccccc",
-        "accent_hover": "#2f72a6",
-        "danger": "#c23b3b",
-    },
-}
+# Shared design language across PatchScratch projects: the NovelNotifier Material 3 green palette
+# from novel-design, resolved by translation_core.tokens into this app's own token names (window,
+# pane, text, disabled, accent, accent_text, button, button_hover, input, border, handle, plus the
+# Novel-Mill-only accent_hover and danger). Edit colours in novel-design, not here.
+THEMES = {mode: tokens.app_palette("novel-mill", mode) for mode in ("dark", "light")}
 
 UI = {
     "tabs": (("EPUB", "OCR", "分割", "ミル", "設定"), ("EPUB", "OCR", "Split", "Mill", "Settings")),
@@ -146,11 +129,7 @@ def resolve_theme(mode: str) -> str:
 
 
 def ui_settings_path() -> Path:
-    if sys.platform == "win32":
-        base = Path(os.environ.get("APPDATA") or Path.home()) / "NovelMill"
-    else:
-        base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "novel_mill"
-    return base / "ui.json"
+    return paths.config_dir("NovelMill", "novel_mill") / "ui.json"
 
 
 def load_ui_settings() -> dict:
@@ -171,8 +150,7 @@ def load_ui_settings() -> dict:
 def save_ui_settings(data: dict) -> None:
     path = ui_settings_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        textio.write_json(path, data)
     except Exception:
         pass
 
@@ -337,6 +315,7 @@ def _pin_windows_taskbar(root: tk.Tk, borderless: bool = True) -> None:
 
 
 REQUIRED = (
+    ("wn_core.py", "def ensure_core"),
     ("wn_series.py", "def series_layout"),
     ("wn-epub-extract.py", "class ExtractApp(ttk.Frame)"),
     ("wn-ocr.py", "class OcrApp(ttk.Frame)"),

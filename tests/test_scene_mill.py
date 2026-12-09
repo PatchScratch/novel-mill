@@ -118,7 +118,7 @@ class SettingsAndProviders(TempDirCase):
         self.assertEqual(m.load_mill_settings(), {"model": "モデル", "api": "http://127.0.0.1:1234/v1"})
 
     def test_save_swallows_errors(self):
-        with mock.patch.object(m.Path, "write_text", side_effect=OSError("disk")):
+        with mock.patch.object(m, "write_json", side_effect=OSError("disk")):
             m.save_mill_settings({"a": 1})  # must not raise
 
     def test_infer_provider(self):
@@ -137,7 +137,8 @@ class SettingsAndProviders(TempDirCase):
             self.assertFalse(m.is_local_api(url), url)
 
     def test_provider_table(self):
-        self.assertEqual(m.PROVIDER_NAMES, ("LM Studio", "OpenAI", "OpenRouter", "xAI Grok", "Custom"))
+        self.assertEqual(m.PROVIDER_NAMES, ("LM Studio", "Ollama", "OpenAI", "OpenRouter", "xAI Grok", "Custom"))
+        self.assertEqual(m.PROVIDERS["Ollama"]["api"], "http://127.0.0.1:11434/v1")
         self.assertIsNone(m.PROVIDERS["Custom"]["api"])
         self.assertEqual(m.PROVIDERS["xAI Grok"]["api"], "https://api.x.ai/v1")
         self.assertNotIn(None, m.SAMPLE_MODELS)
