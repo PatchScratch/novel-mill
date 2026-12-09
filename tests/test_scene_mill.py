@@ -208,6 +208,20 @@ class PostChat(unittest.TestCase):
         self.assertEqual(self.call(FakeResp({"choices": [{}]})), "")
 
 
+class EmptyLockFile(TempDirCase):
+    def test_zero_byte_lock_file_raises_from_build_system(self):
+        # SUSPECTED BUG: read_text() rejects empty files, so one empty lock/glossary.txt
+        # makes build_system() raise instead of skipping that file.
+        self.write("lock/prompt.txt", "P")
+        self.write("lock/glossary.txt", b"")
+        with self.assertRaises(ValueError):
+            m.build_system(self.tmp / "lock")
+
+    def test_whitespace_only_lock_file_keeps_an_empty_header(self):
+        self.write("lock/glossary.txt", " \n")
+        self.assertEqual(m.build_system(self.tmp / "lock"), "## glossary.txt\n")
+
+
 class StubApp:
     """Just enough of MillApp for _run_queue; collects log lines and pauses."""
 
@@ -374,6 +388,15 @@ class RunQueue(TempDirCase):
         self.run_q([self.src()], [])
         self.pc.assert_not_called()
         self.assertIn("Stopped.", self.app.logs)
+
+    def test_empty_lock_file_aborts_the_whole_queue_with_an_exception_SUSPECTED_BUG(self):
+        # build_system() runs before the per-file loop and outside any except: in the real app
+        # this raises inside the worker thread, so nothing is milled and no "Done" line is logged.
+        self.write("lock/glossary.txt", b"")
+        with mock.patch.object(m, "post_chat") as pc, self.assertRaises(ValueError):
+            self.app.run([self.src()], self.out, lock_dir=self.tmp / "lock")
+        pc.assert_not_called()
+        self.assertFalse(any("Done." in line for line in self.app.logs))
 
     def test_zero_pause_skips_nothing_but_still_calls_pause(self):
         self.run_q([self.src()], ["ok"], pause=0)
