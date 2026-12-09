@@ -442,7 +442,7 @@ def strip_markup(text: str) -> str:
     text = RE_PAGE.sub("", text)
     text = re.sub(r"［＃.*?］", "", text)
     text = re.sub(r"《[^》]*》", "", text)
-    text = re.sub(r"<[^>]+", "", text)
+    text = re.sub(r"<[^>]+>", "", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip() + "\n"
 

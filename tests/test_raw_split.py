@@ -178,10 +178,10 @@ class StripMarkup(unittest.TestCase):
         text = "［＃「第一話」は大見出し］\n第一話\n漢字《かんじ》\n［＃改ページ］\n本文［＃ここから］\n"
         self.assertEqual(sp.strip_markup(text), "第一話\n漢字\n\n本文\n")
 
-    def test_html_tags_leave_a_stray_gt_SUSPECTED_BUG(self):
-        # strip_markup uses re.sub(r"<[^>]+", ...) (no closing '>'), so every tag
-        # leaves its '>' behind. Pinned as-is; a fix would turn this into "a x c\n".
-        self.assertEqual(sp.strip_markup("a <b>x</b> c\n"), "a >x> c\n")
+    def test_html_tags_are_removed_whole(self):
+        self.assertEqual(sp.strip_markup("a <b>x</b> c\n"), "a x c\n")
+        self.assertEqual(sp.strip_markup('<p class="x">本文</p>\n'), "本文\n")
+        self.assertEqual(sp.strip_markup("1 < 2\n"), "1 < 2\n")   # a lone '<' is not a tag
 
 
 class UserRules(SplitState):
