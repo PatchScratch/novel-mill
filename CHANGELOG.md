@@ -5,6 +5,7 @@
 - Shared code: text IO (encoding sniffing, UTF-8/LF writes), the lock-folder system prompt, the OpenAI-compatible client with provider presets, and the colour tokens now come from the `translation_core` package (new `wn_core.py` finds it). The private copies are deleted.
 - Mill: new Ollama preset (`http://127.0.0.1:11434/v1`).
 - Look: the window palette is the NovelNotifier green from the shared design tokens, replacing the old blue accent.
+- Appearance (System / Dark / Light) now uses `translation_core.appearance`: System detects Windows, macOS and Linux (GNOME/Cinnamon/GTK theme) and falls back to light, and repaints by itself when the OS switches. Choosing a mode in Settings was already live.
 - Output standard: every file the tabs write is UTF-8 without BOM and LF (including on Windows); settings JSON (`ui.json`, `mill.json`, `queues.json`, split rules) is written atomically, indent 2, with a trailing newline.
 
 ## 1.10.0 — 2026-10-23

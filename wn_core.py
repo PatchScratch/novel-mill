@@ -63,6 +63,6 @@ def ensure_core():
 
 core = ensure_core()
 
-from translation_core import llm, lock, paths, textio, tokens  # noqa: E402
+from translation_core import appearance, llm, lock, paths, textio, tokens  # noqa: E402
 
-__all__ = ["core", "llm", "lock", "paths", "textio", "tokens", "ensure_core", "CoreMissing", "candidate_dirs"]
+__all__ = ["core", "appearance", "llm", "lock", "paths", "textio", "tokens", "ensure_core", "CoreMissing", "candidate_dirs"]

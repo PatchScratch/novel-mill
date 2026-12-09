@@ -45,7 +45,7 @@ def read_version() -> str:
 if str(app_dir()) not in sys.path:
     sys.path.insert(0, str(app_dir()))
 try:
-    from wn_core import paths, textio, tokens
+    from wn_core import appearance, paths, textio, tokens
 except ImportError as _e:      # translation_core not found: say how to fix it, even without a console
     try:
         import tkinter.messagebox as _mb
@@ -104,28 +104,14 @@ def _ui(key: str, lang: str) -> str:
     return pair[1] if lang == "en" else pair[0]
 
 
-def system_is_dark() -> bool:
-    if sys.platform == "win32":
-        try:
-            import winreg
-
-            key = winreg.OpenKey(
-                winreg.HKEY_CURRENT_USER,
-                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-            )
-            val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
-            return int(val) == 0
-        except Exception:
-            return True
-    return True
+def system_scheme() -> str:
+    """"dark" or "light" as the OS is set (translation_core.appearance; light when unknown)."""
+    return appearance.detect_system_scheme()
 
 
 def resolve_theme(mode: str) -> str:
-    if mode == "light":
-        return "light"
-    if mode == "system":
-        return "dark" if system_is_dark() else "light"
-    return "dark"
+    """Appearance setting (system / dark / light, junk = system) -> "dark" or "light"."""
+    return appearance.resolve_mode(mode, detect=system_scheme)
 
 
 def ui_settings_path() -> Path:
@@ -140,8 +126,7 @@ def load_ui_settings() -> dict:
             data.update(raw)
     except Exception:
         pass
-    if data.get("appearance") not in ("system", "dark", "light"):
-        data["appearance"] = "system"
+    data["appearance"] = appearance.normalize_mode(data.get("appearance"))
     if data.get("ui_lang") not in ("ja", "en"):
         data["ui_lang"] = "en"
     return data
@@ -155,8 +140,14 @@ def save_ui_settings(data: dict) -> None:
         pass
 
 
+FOLLOW_SYSTEM_MS = 15000
+_APPLIED = {"scheme": None}      # the scheme last painted, so "System" can notice an OS change
+
+
 def apply_theme(root: tk.Tk, mode: str) -> ttk.Style:
-    pal = THEMES[resolve_theme(mode)]
+    scheme = resolve_theme(mode)
+    _APPLIED["scheme"] = scheme
+    pal = THEMES[scheme]
     win, pane = pal["window"], pal["pane"]
     fg, dim = pal["text"], pal["disabled"]
     accent, accent_text = pal["accent"], pal["accent_text"]
@@ -493,9 +484,9 @@ def main() -> None:
     look_row = ttk.Frame(look)
     look_row.pack(anchor="w", padx=8, pady=6)
     ttk.Label(look_row, text=_ui("appearance", ui["ui_lang"])).pack(side="left", padx=(0, 8))
-    appear_seg = SegmentedToggle(look_row, values=("System", "Dark", "Light"))
+    appear_seg = SegmentedToggle(look_row, values=tuple(appearance.LABELS[m] for m in appearance.MODES))
     appear_seg.pack(side="left")
-    appear_seg.set({"system": "System", "dark": "Dark", "light": "Light"}.get(ui["appearance"], "System"))
+    appear_seg.set(appearance.LABELS[ui["appearance"]])
     lang_row = ttk.Frame(look)
     lang_row.pack(anchor="w", padx=8, pady=(0, 8))
     ttk.Label(lang_row, text=_ui("language", ui["ui_lang"])).pack(side="left", padx=(0, 8))
@@ -557,9 +548,9 @@ def main() -> None:
         save_ui_settings(ui)
 
     def on_appearance(value: str) -> None:
-        ui["appearance"] = {"System": "system", "Dark": "dark", "Light": "light"}[value]
+        ui["appearance"] = {v: k for k, v in appearance.LABELS.items()}[value]
         persist_ui()
-        apply_theme(root, ui["appearance"])
+        apply_theme(root, ui["appearance"])           # live: no restart needed
 
     def on_lang(value: str) -> None:
         ui["ui_lang"] = "en" if value == "English" else "ja"
@@ -590,6 +581,15 @@ def main() -> None:
     apply_series()
     show("EPUB")
 
+    def follow_system() -> None:
+        """With "System" selected, repaint when the OS switches between dark and light."""
+        try:
+            if ui["appearance"] == "system" and resolve_theme("system") != _APPLIED["scheme"]:
+                apply_theme(root, "system")
+        finally:
+            root.after(FOLLOW_SYSTEM_MS, follow_system)
+
+    root.after(FOLLOW_SYSTEM_MS, follow_system)
     root.protocol("WM_DELETE_WINDOW", _on_close)
     _pin_windows_taskbar(root, borderless=True)
     root.mainloop()

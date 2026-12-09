@@ -119,6 +119,42 @@ class SharedObjectsNotCopies(unittest.TestCase):
         self.assertEqual(re.findall(r"#[0-9a-fA-F]{6}", local.split("UI = {")[0]), [])
 
 
+class AppearanceSetting(TempDirCase):
+    """Dark / Light / System: stored in ui.json, resolved by translation_core.appearance."""
+
+    def test_core_module_is_reexported(self):
+        from translation_core import appearance
+        self.assertIs(wn_core.appearance, appearance)
+        self.assertIs(lm.appearance, appearance)
+
+    def test_every_mode_round_trips_through_ui_json(self):
+        for mode in ("system", "dark", "light"):
+            lm.save_ui_settings({"appearance": mode, "ui_lang": "en", "book_folder": ""})
+            self.assertEqual(lm.load_ui_settings()["appearance"], mode)
+            raw = json.loads(lm.ui_settings_path().read_text(encoding="utf-8"))
+            self.assertEqual(raw["appearance"], mode)
+
+    def test_default_is_system_and_junk_or_odd_case_is_repaired(self):
+        self.assertEqual(lm.load_ui_settings()["appearance"], "system")            # no file yet
+        for stored, want in (("DARK", "dark"), (" light ", "light"), ("black", "system"), (None, "system"), (7, "system")):
+            lm.save_ui_settings({"appearance": stored})
+            self.assertEqual(lm.load_ui_settings()["appearance"], want, stored)
+
+    def test_resolution_of_each_mode(self):
+        with mock.patch.object(lm, "system_scheme", return_value="dark"):
+            self.assertEqual([lm.resolve_theme(m) for m in ("system", "dark", "light")], ["dark", "dark", "light"])
+        with mock.patch.object(lm, "system_scheme", return_value="light"):
+            self.assertEqual([lm.resolve_theme(m) for m in ("system", "dark", "light")], ["light", "dark", "light"])
+
+    def test_selector_labels_and_order(self):
+        from translation_core import appearance
+        self.assertEqual(tuple(appearance.LABELS[m] for m in appearance.MODES), ("System", "Dark", "Light"))
+        src = (ROOT / "wn-local-mill.py").read_text(encoding="utf-8")
+        self.assertIn("SegmentedToggle(look_row, values=tuple(appearance.LABELS[m] for m in appearance.MODES))", src)
+        self.assertIn("follow_system", src)                  # System repaints when the OS changes
+        self.assertEqual(lm.FOLLOW_SYSTEM_MS, 15000)
+
+
 class OutputStandard(TempDirCase):
     def test_settings_json_form(self):
         m.save_mill_settings({"model": "モデル"})

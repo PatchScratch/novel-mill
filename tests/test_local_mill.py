@@ -32,17 +32,25 @@ class Themes(unittest.TestCase):
         self.assertEqual(lm.THEMES["dark"]["window"].lower(), "#10140e")
 
     def test_resolve_theme(self):
-        self.assertEqual(lm.resolve_theme("light"), "light")
-        self.assertEqual(lm.resolve_theme("dark"), "dark")
-        self.assertEqual(lm.resolve_theme("bogus"), "dark")
-        with mock.patch.object(lm, "system_is_dark", return_value=False):
+        with mock.patch.object(lm, "system_scheme", side_effect=AssertionError("explicit modes never detect")):
+            self.assertEqual(lm.resolve_theme("light"), "light")
+            self.assertEqual(lm.resolve_theme("dark"), "dark")
+        with mock.patch.object(lm, "system_scheme", return_value="light"):
             self.assertEqual(lm.resolve_theme("system"), "light")
-        with mock.patch.object(lm, "system_is_dark", return_value=True):
+            self.assertEqual(lm.resolve_theme("bogus"), "light")       # junk means System
+        with mock.patch.object(lm, "system_scheme", return_value="dark"):
             self.assertEqual(lm.resolve_theme("system"), "dark")
+            self.assertEqual(lm.resolve_theme("bogus"), "dark")
 
-    def test_system_is_dark_defaults_to_dark_off_windows(self):
-        with mock.patch.object(sys, "platform", "linux"):
-            self.assertTrue(lm.system_is_dark())
+    def test_system_scheme_uses_core_detection(self):
+        with mock.patch.object(lm.appearance, "detect_system_scheme", return_value="dark") as d:
+            self.assertEqual(lm.system_scheme(), "dark")
+        d.assert_called_once()
+        with mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(lm.appearance, "_run", return_value=None), \
+                mock.patch.object(lm.appearance, "_gtk_settings_ini", return_value={}), \
+                mock.patch.dict("os.environ", {"GTK_THEME": ""}):
+            self.assertEqual(lm.system_scheme(), "light")              # unknown OS setting -> light
 
 
 class UiStrings(unittest.TestCase):
