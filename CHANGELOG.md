@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Mill: honours the PatchScratch Workbench per-job provider/model choice (`PATCHSCRATCH_JOB_MILL_*`, or `PATCHSCRATCH_JOB_DEFAULT_*`; see translation-core `jobs`). It overrides API base, model, provider and key for that run only and is never saved to `mill.json`. With nothing set nothing changes.
 - Shared code: text IO (encoding sniffing, UTF-8/LF writes), the lock-folder system prompt, the OpenAI-compatible client with provider presets, and the colour tokens now come from the `translation_core` package (new `wn_core.py` finds it). The private copies are deleted.
 - Mill: new Ollama preset (`http://127.0.0.1:11434/v1`).
 - Look: the window palette is the NovelNotifier green from the shared design tokens, replacing the old blue accent.

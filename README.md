@@ -23,6 +23,8 @@ Tests (stdlib only): `python3 -m unittest discover -s tests`. If you keep a venv
 
 Running from source also needs the shared [translation-core](https://github.com/PatchScratch/translation-core) package (stdlib only, MIT). Novel Mill finds it in this order: already installed (`pip install -e path/to/translation-core` in the venv you run from, recommended), the folder in the `TRANSLATION_CORE_PATH` environment variable, or a `translation-core` checkout beside this folder. If none is found it shows a message saying so. The Windows exe and Linux AppImage bundle it.
 
+Started from the PatchScratch Workbench, the Mill takes its provider and model from the Workbench's per-job choice (environment variables `PATCHSCRATCH_JOB_MILL_BASE_URL` / `_MODEL` / `_KEY_ENV` / `_PROVIDER`, documented in translation-core). Those values apply to that run only and are not written to `mill.json`; started on its own, nothing changes.
+
 Book folders are not part of the install. Theme, language, the scene tick list, and the Mill connection settings (provider, API base, model, key, temp, pause, timeout, context) are saved under `%APPDATA%\NovelMill` (Windows) or `~/.config/novel_mill` (Linux).
 
 ## Tabs

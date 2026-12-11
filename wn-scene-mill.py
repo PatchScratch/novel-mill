@@ -26,7 +26,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from urllib.request import urlopen
 
-from wn_core import llm, lock
+from wn_core import jobs, llm, lock
 from wn_series import (
     app_version,
     config_dir,
@@ -139,6 +139,25 @@ def load_mill_settings() -> dict:
     return out
 
 
+def apply_job_override(saved: dict, env=None) -> "tuple[dict, frozenset]":
+    """The launcher's per-job choice for "mill" (translation_core.jobs: PATCHSCRATCH_JOB_MILL_* or the
+    DEFAULT_* fallback) laid over the saved connection settings, for this run only.
+    -> (effective settings, names of the fields it replaced). Nothing set = (saved, frozenset()).
+    A remote provider always replaces the key too (never send one provider's saved key to another);
+    a local server keeps whatever key is saved."""
+    s = jobs.from_env("mill", env)
+    if s is None:
+        return saved, frozenset()
+    out = dict(saved)
+    out["api"], out["model"] = s.base_url, s.model
+    out["provider"] = infer_provider(s.base_url)
+    locked = {"api", "model", "provider"}
+    if not is_local_api(s.base_url):
+        out["key"] = s.key
+        locked.add("key")
+    return out, frozenset(locked)
+
+
 def save_mill_settings(data: dict) -> None:
     path = mill_settings_path()
     try:
@@ -183,7 +202,8 @@ class MillApp(ttk.Frame):
         self.in_var = tk.StringVar(value="")
         self.out_var = tk.StringVar(value="")
         self.lock_var = tk.StringVar(value="")
-        saved = load_mill_settings()
+        self._disk_saved = load_mill_settings()
+        saved, self._job_locked = apply_job_override(self._disk_saved)   # launcher's choice: this run only
         api0 = saved.get("api") or DEFAULT_API
         self.api_var = tk.StringVar(value=api0)
         self.model_var = tk.StringVar(value=saved.get("model") or DEFAULT_MODEL)
@@ -201,7 +221,9 @@ class MillApp(ttk.Frame):
             self.provider_var,
         ):
             var.trace_add("write", lambda *_: self._save_mill_settings())
-        self.status_var = tk.StringVar(value="Idle. Ping API to verify connection.")
+        self.status_var = tk.StringVar(value="Idle. Ping API to verify connection."
+                                       + (" Provider and model come from PatchScratch Workbench for this run "
+                                          "(not saved)." if self._job_locked else ""))
         self._build()
         self.after(120, self._drain_log)
         if self._own_root is not None:
@@ -405,7 +427,7 @@ class MillApp(ttk.Frame):
     def _save_mill_settings(self) -> None:
         if getattr(self, "_applying_preset", False):
             return
-        save_mill_settings(
+        data = (
             {
                 "provider": self.provider_var.get().strip() or "Custom",
                 "api": self.api_var.get().strip(),
@@ -418,6 +440,12 @@ class MillApp(ttk.Frame):
                 "overwrite": bool(self.overwrite_var.get()),
             }
         )
+        for field in getattr(self, "_job_locked", ()):      # a launcher's choice is never saved
+            if field in self._disk_saved:
+                data[field] = self._disk_saved[field]
+            else:
+                data.pop(field, None)
+        save_mill_settings(data)
 
     def _refresh_scenes(self, keep: bool = True) -> None:
         in_dir = Path(self.in_var.get().strip()) if self.in_var.get().strip() else None
