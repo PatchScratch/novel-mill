@@ -139,13 +139,18 @@ def load_mill_settings() -> dict:
     return out
 
 
+_job_no_key = False      # the launcher's choice for this run is a provider that needs no key
+
+
 def apply_job_override(saved: dict, env=None) -> "tuple[dict, frozenset]":
     """The launcher's per-job choice for "mill" (translation_core.jobs: PATCHSCRATCH_JOB_MILL_* or the
     DEFAULT_* fallback) laid over the saved connection settings, for this run only.
     -> (effective settings, names of the fields it replaced). Nothing set = (saved, frozenset()).
     A remote provider always replaces the key too (never send one provider's saved key to another);
     a local server keeps whatever key is saved."""
+    global _job_no_key
     s = jobs.from_env("mill", env)
+    _job_no_key = bool(s is not None and s.local)
     if s is None:
         return saved, frozenset()
     out = dict(saved)
@@ -155,7 +160,19 @@ def apply_job_override(saved: dict, env=None) -> "tuple[dict, frozenset]":
     if not is_local_api(s.base_url):
         out["key"] = s.key
         locked.add("key")
+    if s.no_key and not is_local_api(s.base_url):
+        # LM Studio / Ollama on another machine: no key, and never a saved cloud key
+        out["key"] = DEFAULT_KEY
+        locked.add("key")
     return out, frozenset(locked)
+
+
+def key_required(api: str, key: str, job_no_key: bool = False) -> bool:
+    """True when Start must refuse because a cloud API has no real key. A loopback server, or a
+    provider the launcher marked as needing no key (LM Studio / Ollama on another machine), needs none."""
+    if job_no_key or is_local_api(api):
+        return False
+    return not key or key == DEFAULT_KEY
 
 
 def save_mill_settings(data: dict) -> None:
@@ -593,7 +610,7 @@ class MillApp(ttk.Frame):
             return
         api = self.api_var.get().strip()
         key = self.key_var.get().strip() or DEFAULT_KEY
-        if not is_local_api(api) and (not key or key == DEFAULT_KEY):
+        if key_required(api, key, _job_no_key):
             messagebox.showerror(
                 APP_TITLE,
                 "Cloud API needs a real API key.\nPaste your key in the Key field (not sk-xxx).",
