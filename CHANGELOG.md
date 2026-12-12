@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Mill: honours the PatchScratch Workbench per-job provider/model choice (`PATCHSCRATCH_JOB_MILL_*`, or `PATCHSCRATCH_JOB_DEFAULT_*`; see translation-core `jobs`). It overrides API base, model, provider and key for that run only and is never saved to `mill.json`. With nothing set nothing changes.
+- Shared code: text IO (encoding sniffing, UTF-8/LF writes), the lock-folder system prompt, the OpenAI-compatible client with provider presets, and the colour tokens now come from the `translation_core` package (new `wn_core.py` finds it). The private copies are deleted.
+- Mill: new Ollama preset (`http://127.0.0.1:11434/v1`).
+- Look: the window palette is the NovelNotifier green from the shared design tokens, replacing the old blue accent.
+- Appearance (System / Dark / Light) now uses `translation_core.appearance`: System detects Windows, macOS and Linux (GNOME/Cinnamon/GTK theme) and falls back to light, and repaints by itself when the OS switches. Choosing a mode in Settings was already live.
+- Output standard: every file the tabs write is UTF-8 without BOM and LF (including on Windows); settings JSON (`ui.json`, `mill.json`, `queues.json`, split rules) is written atomically, indent 2, with a trailing newline.
+
 ## 1.10.0 — 2026-10-23
 
 - Mill: Provider presets (LM Studio, OpenAI, OpenRouter, xAI Grok, Custom) for OpenAI-compatible `/v1/chat/completions` hosts; cloud bases require a real API key; HTTP 429 gets a cool-down retry; LM Studio–only wording removed from status and fault messages.

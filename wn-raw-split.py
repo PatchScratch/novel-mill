@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from wn_series import app_version, config_dir, read_text, safe_stem, strip_page_numbers, write_text
+from wn_series import app_version, config_dir, read_text, safe_stem, strip_page_numbers, write_json, write_text
 
 APP_TITLE = "Split"
 DEFAULT_RAW = ""
@@ -203,7 +203,7 @@ def save_user_rules(path: Path | None = None) -> None:
         "heading_max_len": MAX_HEADING_LEN,
         "rules": [asdict(r) for r in USER_RULES],
     }
-    dest.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    write_json(dest, payload)
 
 
 def user_rule(mode: str) -> UserRule | None:
@@ -442,7 +442,7 @@ def strip_markup(text: str) -> str:
     text = RE_PAGE.sub("", text)
     text = re.sub(r"［＃.*?］", "", text)
     text = re.sub(r"《[^》]*》", "", text)
-    text = re.sub(r"<[^>]+", "", text)
+    text = re.sub(r"<[^>]+>", "", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip() + "\n"
 

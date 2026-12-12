@@ -14,9 +14,11 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
+
+import wn_core  # noqa: F401  (finds translation_core, or says how to install it)
+from wn_core import paths, textio
 
 
 def app_version() -> str:
@@ -30,9 +32,7 @@ def app_version() -> str:
 
 def config_dir() -> Path:
     """Per-user config dir (ui.json, queues, mill settings, user rules)."""
-    if sys.platform == "win32":
-        return Path(os.environ.get("APPDATA") or Path.home()) / "NovelMill"
-    return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "novel_mill"
+    return paths.config_dir("NovelMill", "novel_mill")
 
 DEFAULT_SERIES = r""
 RAW_NAME = "raw_full.txt"
@@ -124,8 +124,7 @@ def stitch_ocr_texts(ocr_dir: Path, dest_raw: Path) -> tuple[int, Path]:
         else:
             stem = f.stem
         chunks.append(f"[{stem}]\n{body}")
-    dest_raw.parent.mkdir(parents=True, exist_ok=True)
-    dest_raw.write_text(SEP.join(chunks) + "\n", encoding="utf-8")
+    write_text(dest_raw, SEP.join(chunks) + "\n")
     return len(chunks), dest_raw
 
 
@@ -155,8 +154,7 @@ def stitch_en_texts(out_dir: Path, dest: Path) -> tuple[int, Path]:
         body = f.read_text(encoding="utf-8", errors="replace").strip()
         if body:
             chunks.append(body)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text("\n\n".join(chunks) + "\n", encoding="utf-8")
+    write_text(dest, "\n\n".join(chunks) + "\n")
     return len(chunks), dest
 
 
@@ -165,51 +163,11 @@ def stitch_en_texts(out_dir: Path, dest: Path) -> tuple[int, Path]:
 ILLEGAL = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
-def cjk_count(text: str) -> int:
-    n = 0
-    for ch in text:
-        o = ord(ch)
-        if 0x3040 <= o <= 0x30FF or 0x4E00 <= o <= 0x9FFF or 0xFF66 <= o <= 0xFF9D:
-            n += 1
-    return n
-
-
-def read_text(path: Path) -> str:
-    """UTF-8 (BOM ok) with CP932/UTF-16 fallback for user-supplied dumps."""
-    data = path.read_bytes()
-    if not data:
-        raise ValueError(f"{path.name} is empty.")
-    if data.startswith(b"\xff\xfe") or data.startswith(b"\xfe\xff"):
-        text = data.decode("utf-16")
-    elif len(data) >= 4 and data[1:4:2] == b"\x00\x00" and data[0] != 0:
-        text = data.decode("utf-16-le")
-    else:
-        text = None
-        for enc in ("utf-8-sig", "utf-8", "cp932", "shift_jis", "gb18030"):
-            try:
-                cand = data.decode(enc)
-            except UnicodeDecodeError:
-                continue
-            if cand.count("\ufffd") > 8:
-                continue
-            text = cand
-            break
-        if text is None:
-            raise ValueError(
-                f"{path.name} is not UTF-8 / UTF-16 / CP932 text.\n"
-                "In Notepad: Save As → Encoding UTF-8. Do not feed it a binary file."
-            )
-    if text.count("\ufffd") > 20 or (len(text) > 200 and cjk_count(text) < 8 and "\x00" in text):
-        raise ValueError(
-            f"{path.name} looks like broken encoding or binary.\n"
-            "Re-save it as UTF-8 and rebuild the pieces from it."
-        )
-    return text
-
-
-def write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text.replace("\r\n", "\n").replace("\r", "\n"), encoding="utf-8")
+# Text IO lives in translation_core.textio; these names stay so every tab imports from here.
+cjk_count = textio.cjk_count
+read_text = textio.read_text      # UTF-8/UTF-16/CP932 sniffing; ValueError on empty or binary files
+write_text = textio.write_text    # UTF-8, no BOM, LF, atomic
+write_json = textio.write_json    # settings JSON: UTF-8, LF, indent 2, trailing newline
 
 
 def safe_stem(text: str, fallback: str) -> str:
@@ -394,6 +352,6 @@ def ocr_images(images: list[Path], tess: str, lang: str, dest_dir: Path) -> tupl
         if not text:
             continue
         out = dest_dir / f"{img.stem}.ocr.txt"
-        out.write_text(text + "\n", encoding="utf-8")
+        write_text(out, text + "\n")
         written[img.name] = out
     return written, errors

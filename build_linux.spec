@@ -8,12 +8,29 @@
 #
 # Same data layout as the Windows spec; see the comment there.
 
+import importlib.util
+import os
 from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve()
 VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 
+
+def _core_dir():
+    """Folder holding translation_core/: installed copy, $TRANSLATION_CORE_PATH, or ../translation-core."""
+    found = importlib.util.find_spec("translation_core")
+    if found and found.submodule_search_locations:
+        return Path(list(found.submodule_search_locations)[0]).parent
+    for cand in (os.environ.get("TRANSLATION_CORE_PATH"), ROOT.parent / "translation-core"):
+        if cand and (Path(cand) / "translation_core" / "__init__.py").is_file():
+            return Path(cand)
+    raise SystemExit("translation_core not found: pip install -e ../translation-core, or set TRANSLATION_CORE_PATH")
+
+
+CORE = _core_dir()
+
 DATAS = [
+    (str(ROOT / "wn_core.py"), "."),
     (str(ROOT / "wn_series.py"), "."),
     (str(ROOT / "wn-epub-extract.py"), "."),
     (str(ROOT / "wn-ocr.py"), "."),
@@ -21,16 +38,25 @@ DATAS = [
     (str(ROOT / "wn-scene-mill.py"), "."),
     (str(ROOT / "wn-raw-split.rules.json"), "."),
     (str(ROOT / "VERSION"), "."),
+    (str(CORE / "translation_core" / "data" / "tokens.json"), "translation_core/data"),
 ]
 
 a = Analysis(
     [str(ROOT / "wn-local-mill.py")],
-    pathex=[str(ROOT)],
+    pathex=[str(ROOT), str(CORE)],
     binaries=[],
     datas=DATAS,
     # The sibling wn-*.py files ship as data, so their imports are invisible
     # to analysis — list every stdlib module they pull in.
     hiddenimports=[
+        # the wn-*.py siblings import these; analysis cannot see into data files
+        "translation_core",
+        "translation_core.textio",
+        "translation_core.paths",
+        "translation_core.lock",
+        "translation_core.llm",
+        "translation_core.tokens",
+        "translation_core.aozora",
         "html",
         "html.parser",
         "zipfile",
@@ -44,6 +70,7 @@ a = Analysis(
         "dataclasses",
         "urllib.request",
         "urllib.error",
+        "json",
     ],
     hookspath=[],
     hooksconfig={},

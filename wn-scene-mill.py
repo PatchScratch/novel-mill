@@ -24,10 +24,9 @@ import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
 
+from wn_core import jobs, llm, lock
 from wn_series import (
     app_version,
     config_dir,
@@ -35,6 +34,7 @@ from wn_series import (
     read_text,
     strip_page_numbers,
     stitch_en_texts,
+    write_json,
     write_text,
 )
 
@@ -44,43 +44,33 @@ DEFAULT_BASE = ""
 DEFAULT_API = "http://127.0.0.1:1234/v1"
 DEFAULT_MODEL = "google/gemma-4-12b-it"
 DEFAULT_KEY = "sk-xxx"
-# Preset id → API base and sample model. Custom leaves base alone.
+# Preset name → API base and sample model (shared with Translation-Assistant via translation_core;
+# Custom leaves the base alone). Built from llm.PRESETS so a new preset shows up here for free.
 PROVIDERS: dict[str, dict[str, str | None]] = {
-    "LM Studio": {"api": DEFAULT_API, "model": DEFAULT_MODEL},
-    "OpenAI": {"api": "https://api.openai.com/v1", "model": "gpt-4o-mini"},
-    "OpenRouter": {"api": "https://openrouter.ai/api/v1", "model": "openai/gpt-4o-mini"},
-    "xAI Grok": {"api": "https://api.x.ai/v1", "model": "grok-2-latest"},
-    "Custom": {"api": None, "model": None},
+    name: {"api": p.api, "model": p.model} for name, p in llm.PRESETS.items()
 }
-PROVIDER_NAMES = tuple(PROVIDERS.keys())
+PROVIDER_NAMES = llm.PRESET_NAMES
 SAMPLE_MODELS = {p["model"] for p in PROVIDERS.values() if p.get("model")}
-USER_PREFIX = (
-    "Output the English translation of the following Japanese. "
-    "No synopsis, no bullet points, no advice, no Japanese.\n\n<<<\n"
-)
-USER_SUFFIX = "\n>>>"
+USER_PREFIX = lock.USER_PREFIX
+USER_SUFFIX = lock.USER_SUFFIX
 SKIP_INPUT = {"raw_full.txt", "raw.txt", "raw_full.en.txt"}
 MIN_SCENE_CHARS = 80
 SKIP_NAME = re.compile(
     r"(?:_break|_front|p-caution|(?:^|_)\d*_p-\d+|\bp-\d+)",
     re.I,
 )
-FALLBACK_SYSTEM = (
-    "Japanese-to-English web novel translator. English only. "
-    "Keep 「」『』（）！？…〜ー. Convert only 。→. and 、→,. "
-    "「」 spoken. （） inner voice of the person who just acted, first person. "
-    "Onomatopoeia in romaji (Bassaa, Kyaa). No Slash/WHOOSH."
-)
+FALLBACK_SYSTEM = lock.FALLBACK_SYSTEM
+# Joins lock/prompt.txt, glossary.txt, voices.txt; empty or blank files count as absent.
+build_system = lock.build_system
 
 
-def build_system(lock_dir: Path | None) -> str:
-    parts = []
-    if lock_dir is not None:
-        for name in ("prompt.txt", "glossary.txt", "voices.txt"):
-            p = lock_dir / name
-            if p.is_file():
-                parts.append(f"## {name}\n{read_text(p).strip()}")
-    return "\n\n".join(parts) if parts else FALLBACK_SYSTEM
+# Whole-line OCR page tags such as [p001] / [p-12] written by OCR → Combine.
+RE_OCR_TAG = re.compile(r"^[ \t\u3000]*\[p[-_]?\d{1,6}\][ \t\u3000]*$", re.I | re.M)
+
+
+def strip_ocr_tags(text: str) -> str:
+    """Drop [pNNN] page-tag lines so they never reach the model."""
+    return RE_OCR_TAG.sub("", text)
 
 
 def scene_files(in_dir: Path) -> list[Path]:
@@ -112,23 +102,10 @@ def mill_settings_path() -> Path:
 
 def infer_provider(api: str, saved: str | None = None) -> str:
     """Resolve provider from saved id, else match a known API base, else Custom."""
-    if saved and saved in PROVIDERS:
-        return saved
-    base = (api or "").rstrip("/")
-    for name, preset in PROVIDERS.items():
-        preset_api = preset.get("api")
-        if preset_api and base == str(preset_api).rstrip("/"):
-            return name
-    return "Custom"
+    return llm.infer_preset(api, saved)
 
 
-def is_local_api(api: str) -> bool:
-    """True for loopback hosts (placeholder key is allowed)."""
-    try:
-        host = (urlparse(api).hostname or "").lower()
-    except Exception:
-        host = ""
-    return host in ("127.0.0.1", "localhost", "::1")
+is_local_api = llm.is_local_api    # loopback hosts (placeholder key is allowed)
 
 
 def load_mill_settings() -> dict:
@@ -162,47 +139,64 @@ def load_mill_settings() -> dict:
     return out
 
 
+_job_no_key = False      # the launcher's choice for this run is a provider that needs no key
+
+
+def apply_job_override(saved: dict, env=None) -> "tuple[dict, frozenset]":
+    """The launcher's per-job choice for "mill" (translation_core.jobs: PATCHSCRATCH_JOB_MILL_* or the
+    DEFAULT_* fallback) laid over the saved connection settings, for this run only.
+    -> (effective settings, names of the fields it replaced). Nothing set = (saved, frozenset()).
+    A remote provider always replaces the key too (never send one provider's saved key to another);
+    a local server keeps whatever key is saved."""
+    global _job_no_key
+    s = jobs.from_env("mill", env)
+    _job_no_key = bool(s is not None and s.local)
+    if s is None:
+        return saved, frozenset()
+    out = dict(saved)
+    out["api"], out["model"] = s.base_url, s.model
+    out["provider"] = infer_provider(s.base_url)
+    locked = {"api", "model", "provider"}
+    if not is_local_api(s.base_url):
+        out["key"] = s.key
+        locked.add("key")
+    if s.no_key and not is_local_api(s.base_url):
+        # LM Studio / Ollama on another machine: no key, and never a saved cloud key
+        out["key"] = DEFAULT_KEY
+        locked.add("key")
+    return out, frozenset(locked)
+
+
+def key_required(api: str, key: str, job_no_key: bool = False) -> bool:
+    """True when Start must refuse because a cloud API has no real key. A loopback server, or a
+    provider the launcher marked as needing no key (LM Studio / Ollama on another machine), needs none."""
+    if job_no_key or is_local_api(api):
+        return False
+    return not key or key == DEFAULT_KEY
+
+
 def save_mill_settings(data: dict) -> None:
     path = mill_settings_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json(path, data)
     except Exception:
         pass
 
 
+def _opener(req, timeout):
+    return urlopen(req, timeout=timeout)    # looked up at call time, so tests can patch it
+
+
+def make_client(api_base, api_key, model, timeout) -> "llm.ChatClient":
+    return llm.ChatClient(api_base, api_key, model, timeout=timeout, opener=_opener)
+
+
 def post_chat(api_base, api_key, model, system, user, temperature, timeout, max_tokens=None) -> str:
-    """One OpenAI-style chat completion. Caller owns retry and pause."""
-    url = api_base.rstrip("/") + "/chat/completions"
-    body = {
-        "model": model,
-        "temperature": temperature,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-    }
-    if max_tokens and max_tokens > 0:
-        body["max_tokens"] = int(max_tokens)
-    req = Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        method="POST",
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
-    )
-    try:
-        with urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-    except HTTPError as e:
-        raise RuntimeError(f"HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:800]}") from e
-    except URLError as e:
-        raise RuntimeError(f"Cannot reach API at {url}. ({e})") from e
-    if "error" in payload:
-        raise RuntimeError(str(payload["error"]))
-    choices = payload.get("choices") or []
-    if not choices:
-        raise RuntimeError("Empty choices from API")
-    return ((choices[0].get("message") or {}).get("content")) or ""
+    """One OpenAI-style chat completion (translation_core.llm.ChatClient). Caller owns retry and
+    pause. Raises llm.ChatError (a RuntimeError) with the same messages as before."""
+    client = make_client(api_base, api_key, model, timeout)
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    return client.chat(messages, temperature=temperature, max_tokens=max_tokens)
 
 
 class MillApp(ttk.Frame):
@@ -225,7 +219,8 @@ class MillApp(ttk.Frame):
         self.in_var = tk.StringVar(value="")
         self.out_var = tk.StringVar(value="")
         self.lock_var = tk.StringVar(value="")
-        saved = load_mill_settings()
+        self._disk_saved = load_mill_settings()
+        saved, self._job_locked = apply_job_override(self._disk_saved)   # launcher's choice: this run only
         api0 = saved.get("api") or DEFAULT_API
         self.api_var = tk.StringVar(value=api0)
         self.model_var = tk.StringVar(value=saved.get("model") or DEFAULT_MODEL)
@@ -243,7 +238,9 @@ class MillApp(ttk.Frame):
             self.provider_var,
         ):
             var.trace_add("write", lambda *_: self._save_mill_settings())
-        self.status_var = tk.StringVar(value="Idle. Ping API to verify connection.")
+        self.status_var = tk.StringVar(value="Idle. Ping API to verify connection."
+                                       + (" Provider and model come from PatchScratch Workbench for this run "
+                                          "(not saved)." if self._job_locked else ""))
         self._build()
         self.after(120, self._drain_log)
         if self._own_root is not None:
@@ -440,15 +437,14 @@ class MillApp(ttk.Frame):
             data = {}
         data[in_dir] = sorted(self._picked)
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            write_json(path, data)
         except Exception:
             pass
 
     def _save_mill_settings(self) -> None:
         if getattr(self, "_applying_preset", False):
             return
-        save_mill_settings(
+        data = (
             {
                 "provider": self.provider_var.get().strip() or "Custom",
                 "api": self.api_var.get().strip(),
@@ -461,6 +457,12 @@ class MillApp(ttk.Frame):
                 "overwrite": bool(self.overwrite_var.get()),
             }
         )
+        for field in getattr(self, "_job_locked", ()):      # a launcher's choice is never saved
+            if field in self._disk_saved:
+                data[field] = self._disk_saved[field]
+            else:
+                data.pop(field, None)
+        save_mill_settings(data)
 
     def _refresh_scenes(self, keep: bool = True) -> None:
         in_dir = Path(self.in_var.get().strip()) if self.in_var.get().strip() else None
@@ -556,12 +558,9 @@ class MillApp(ttk.Frame):
         self.status_var.set("Folders ready.")
 
     def _ping(self) -> None:
-        url = self.api_var.get().rstrip("/") + "/models"
         try:
-            req = Request(url, headers={"Authorization": f"Bearer {self.key_var.get() or DEFAULT_KEY}"})
-            with urlopen(req, timeout=8) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            ids = [m.get("id") for m in (data.get("data") or []) if m.get("id")]
+            client = make_client(self.api_var.get(), self.key_var.get() or DEFAULT_KEY, "", 8)
+            ids = client.list_models()
             self._log("Models: " + (", ".join(ids) or "(none)"))
             self.status_var.set("API ok.")
         except Exception as e:
@@ -611,7 +610,7 @@ class MillApp(ttk.Frame):
             return
         api = self.api_var.get().strip()
         key = self.key_var.get().strip() or DEFAULT_KEY
-        if not is_local_api(api) and (not key or key == DEFAULT_KEY):
+        if key_required(api, key, _job_no_key):
             messagebox.showerror(
                 APP_TITLE,
                 "Cloud API needs a real API key.\nPaste your key in the Key field (not sk-xxx).",
@@ -673,7 +672,7 @@ class MillApp(ttk.Frame):
                     self._ui(lambda v=i: self.progress.configure(value=v))
                     continue
                 try:
-                    jp = strip_page_numbers(read_text(src)).strip()
+                    jp = strip_page_numbers(strip_ocr_tags(read_text(src))).strip()
                 except Exception as e:
                     self._log(f"SKIP {src.name} (unreadable: {e})")
                     skip += 1
@@ -689,7 +688,7 @@ class MillApp(ttk.Frame):
                     skip += 1
                     self._ui(lambda v=i: self.progress.configure(value=v))
                     continue
-                user = USER_PREFIX + jp + USER_SUFFIX
+                user = lock.wrap_user(jp)
                 # Japanese ≈ 1 token/char, ASCII ≈ 4 chars/token. Underestimating
                 # here makes max_tokens overshoot the loaded context.
                 wide = sum(1 for ch in user if ord(ch) >= 0x2E80)
@@ -759,6 +758,11 @@ class MillApp(ttk.Frame):
             self._ui(lambda m=msg: self.status_var.set(m))
             self._log(msg)
             self._ui(self._refresh_scenes)
+        except Exception as e:
+            # Surface worker crashes instead of letting the thread die silently.
+            msg = f"Queue aborted: {type(e).__name__}: {e}"
+            self._log(msg)
+            self._ui(lambda m=msg: self.status_var.set(m))
         finally:
             self._ui(lambda: self._set_running(False))
 

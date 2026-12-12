@@ -22,6 +22,7 @@ from wn_series import (
     ocr_images,
     stitch_ocr_texts,
     tess_langs,
+    write_text,
 )
 
 __version__ = app_version()
@@ -358,7 +359,7 @@ class OcrApp(ttk.Frame):
                     skip += 1
                     self._log(f"EMPTY {img.name}  {elapsed:.1f}s")
                 else:
-                    out.write_text(text + "\n", encoding="utf-8")
+                    write_text(out, text + "\n")
                     ok += 1
                     self._log(f"OK   {out.name}  {len(text)} chars  {elapsed:.1f}s")
                 self._ui(lambda v=i: self.progress.configure(value=v))
